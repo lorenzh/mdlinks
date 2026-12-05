@@ -12,7 +12,7 @@ import { checkFolder, main, parseMarkdown, slugify } from '../src/mdlinks.mjs';
 // - column is the 1-based index of the use-site marker (`[` or `!`)
 // - each U+0020 becomes one `-`, with no trim and no run-collapsing
 // - issue destinations are the raw destination text
-// - main(argv) is process.argv: folder at index 2
+// - main(args) is the user arguments only, with no node or script path
 // - scheme skip is only http, https, mailto, and tel
 
 const cliPath = fileURLToPath(new URL('../src/mdlinks.mjs', import.meta.url));
@@ -614,20 +614,20 @@ describe('main', () => {
     await withRoot(async (root) => {
       await writeRel(root, 'a.md', '# Hi\n\n[b](b.md#hi)\n');
       await writeRel(root, 'b.md', '# Hi\n');
-      assert.equal(await main(['node', 'src/mdlinks.mjs', root]), 0);
+      assert.equal(await main([root]), 0);
 
       await writeRel(root, 'c.md', '[x](gone.md)\n');
-      assert.equal(await main(['node', 'src/mdlinks.mjs', root]), 1);
+      assert.equal(await main([root]), 1);
     });
 
     await withRoot(async (first) => {
       await withRoot(async (second) => {
-        assert.equal(await main(['node', 'src/mdlinks.mjs', first, second]), 2);
+        assert.equal(await main([first, second]), 2);
       });
     });
 
     await withRoot(async (root) => {
-      assert.equal(await main(['node', 'src/mdlinks.mjs', path.join(root, 'no-such')]), 2);
+      assert.equal(await main([path.join(root, 'no-such')]), 2);
     });
   });
 });
