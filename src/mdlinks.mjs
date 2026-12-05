@@ -416,19 +416,78 @@ export async function checkFolder(root) {
   return { issues, files: files.length };
 }
 
+export function parseArgs(argv) {
+  let json = false;
+  let folder;
+  let usage = false;
+  for (const arg of argv) {
+    if (arg === '--json') {
+      json = true;
+    } else if (arg.startsWith('-') || folder !== undefined) {
+      usage = true;
+    } else {
+      folder = arg;
+    }
+  }
+  return { json, folder: usage ? '.' : folder ?? '.', usage };
+}
+
+export function jsonReport({ root, files, issues }) {
+  return JSON.stringify({
+    version: 1,
+    root,
+    files,
+    brokenLinks: issues.length,
+    issues: issues.map(({ file, line, column, destination, reason }) => ({
+      file, line, column, destination, reason,
+    })),
+  }, null, 2) + '\n';
+}
+
+export function jsonError(code, message) {
+  return JSON.stringify({ version: 1, error: { code, message } }, null, 2) + '\n';
+}
+
+async function writeJson(document, exitCode) {
+  const stdout = process.stdout;
+  let onError;
+  try {
+    return await new Promise(resolve => {
+      onError = () => resolve(2);
+      stdout.once('error', onError);
+      stdout.write(document, error => {
+        // A failed write can emit 'error' after invoking its callback.
+        if (error) setImmediate(onError);
+        else resolve(exitCode);
+      });
+    });
+  } catch {
+    return 2;
+  } finally {
+    stdout.off('error', onError);
+  }
+}
+
 export async function main(argv) {
-  if (argv.length > 1) {
-    console.error('Usage: node src/mdlinks.mjs [folder]');
+  const { json, folder, usage } = parseArgs(argv);
+  if (usage) {
+    const message = 'Usage: node src/mdlinks.mjs [--json] [folder]';
+    if (json) return writeJson(jsonError('usage', message), 2);
+    console.error(message);
     return 2;
   }
   try {
-    const { issues, files } = await checkFolder(argv[0] ?? '.');
+    const root = path.resolve(folder);
+    const { issues, files } = await checkFolder(root);
+    const exitCode = issues.length ? 1 : 0;
+    if (json) return writeJson(jsonReport({ root, files, issues }), exitCode);
     for (const { file, line, column, destination, reason } of issues) {
       console.error(`${file}:${line}:${column} ${reason} ${JSON.stringify(destination)}`);
     }
     console.log(`${issues.length} broken links in ${files} files`);
-    return issues.length ? 1 : 0;
+    return exitCode;
   } catch (error) {
+    if (json) return writeJson(jsonError('io-error', error.message), 2);
     console.error(error.message);
     return 2;
   }

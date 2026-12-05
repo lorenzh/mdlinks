@@ -705,3 +705,325 @@ describe('review findings', () => {
     });
   });
 });
+
+// SPEC-json.md acceptance criteria. Each fixture is a fresh directory.
+const SPEC_USAGE = 'Usage: node src/mdlinks.mjs [--json] [folder]';
+const SPEC_MISSING = '/tmp/no-such';
+
+function specIssue(file, line, column, destination, reason) {
+  return { file, line, column, destination, reason };
+}
+
+function specReport(root, files, issues) {
+  return {
+    version: 1,
+    root,
+    files,
+    brokenLinks: issues.length,
+    issues,
+  };
+}
+
+function specJson(value) {
+  return `${JSON.stringify(value, null, 2)}\n`;
+}
+
+function specUsageDoc() {
+  return {
+    version: 1,
+    error: {
+      code: 'usage',
+      message: SPEC_USAGE,
+    },
+  };
+}
+
+function assertCli(result, code, stdout, stderr = '') {
+  assert.equal(result.code, code);
+  assert.equal(result.stdout, stdout);
+  assert.equal(result.stderr, stderr);
+}
+
+async function writeSpecFixture(root, name) {
+  if (name === 'C') {
+    await writeRel(root, 'a.md', '# Hi\n\n[b](b.md#hi)\n');
+    await writeRel(root, 'b.md', '# Hi\n');
+    return;
+  }
+  if (name === 'B') {
+    await writeRel(root, 'a.md', '# Title\n\n[missing](nope.md)\n');
+    await writeRel(root, 'docs/guide.md', '# Guide\n');
+    await writeRel(
+      root,
+      'docs/start.md',
+      [
+        '# Start',
+        '',
+        'Intro one.',
+        '',
+        'Intro two.',
+        '',
+        '## Usage',
+        'Start here [guide](guide.md#setup).',
+      ].join('\n') + '\n',
+    );
+    return;
+  }
+  if (name === 'E') {
+    await writeRel(root, 'readme.txt', '');
+    await writeRel(root, 'node_modules/a.md', '[x](gone.md)\n');
+    await writeRel(root, '.git/x.md', '[x](gone.md)\n');
+    return;
+  }
+  if (name === 'O') {
+    await writeRel(root, 'B.md', '[x](gone.md)\n');
+    await writeRel(root, 'a.md', '[x](gone.md)\n');
+    return;
+  }
+  if (name === 'K') {
+    await writeRel(root, 'a.md', '[x](Foo.md)\n');
+    await writeRel(root, 'foo.md', '# Foo\n');
+    return;
+  }
+  if (name === 'N') {
+    await writeRel(root, 'caf\u00e9.md', '[x](<say "hi".md>)\n\n[y](a%20b.md)\n');
+    return;
+  }
+  if (name === 'D') {
+    await writeRel(root, '-name/a.md', '[x](gone.md)\n');
+    return;
+  }
+  throw new Error(`unknown fixture ${name}`);
+}
+
+function docBIssues() {
+  return [
+    specIssue('a.md', 3, 1, 'nope.md', 'missing-file'),
+    specIssue('docs/start.md', 8, 12, 'guide.md#setup', 'missing-anchor'),
+  ];
+}
+
+async function missingFolderMessage() {
+  try {
+    await checkFolder(SPEC_MISSING);
+  } catch (error) {
+    assert.equal(typeof error.message, 'string');
+    assert.equal(error.message.includes('\n'), false);
+    assert.notEqual(error.message, '');
+    return error.message;
+  }
+  assert.fail('checkFolder should throw for /tmp/no-such');
+}
+
+describe('SPEC-json acceptance', () => {
+  it('1 C --json $T exits 0 with Doc-C and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['--json', root], root);
+      assertCli(result, 0, specJson(specReport(root, 2, [])));
+    });
+  });
+
+  it('2 B --json $T exits 1 with Doc-B and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'B');
+      const result = await runCli(['--json', root], root);
+      assertCli(result, 1, specJson(specReport(root, 3, docBIssues())));
+    });
+  });
+
+  it('3 B $T --json exits 1 with Doc-B and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'B');
+      const result = await runCli([root, '--json'], root);
+      assertCli(result, 1, specJson(specReport(root, 3, docBIssues())));
+    });
+  });
+
+  it('4 B --json --json $T exits 1 with Doc-B and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'B');
+      const result = await runCli(['--json', '--json', root], root);
+      assertCli(result, 1, specJson(specReport(root, 3, docBIssues())));
+    });
+  });
+
+  it('5 E --json $T exits 0 with files 0 and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'E');
+      const result = await runCli(['--json', root], root);
+      assertCli(result, 0, specJson(specReport(root, 0, [])));
+    });
+  });
+
+  it('6 C --json with no folder exits 0 with Doc-C and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['--json'], root);
+      assertCli(result, 0, specJson(specReport(root, 2, [])));
+    });
+  });
+
+  it('7 O --json $T exits 1 with B.md before a.md and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'O');
+      const result = await runCli(['--json', root], root);
+      assertCli(result, 1, specJson(specReport(root, 2, [
+        specIssue('B.md', 1, 1, 'gone.md', 'missing-file'),
+        specIssue('a.md', 1, 1, 'gone.md', 'missing-file'),
+      ])));
+    });
+  });
+
+  it('8 K --json $T exits 1 with case-mismatch and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'K');
+      const result = await runCli(['--json', root], root);
+      assertCli(result, 1, specJson(specReport(root, 2, [
+        specIssue('a.md', 1, 1, 'Foo.md', 'case-mismatch'),
+      ])));
+    });
+  });
+
+  it('9 N --json $T exits 1 with raw destinations and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'N');
+      const result = await runCli(['--json', root], root);
+      const stdout = specJson(specReport(root, 1, [
+        specIssue('caf\u00e9.md', 1, 1, 'say "hi".md', 'missing-file'),
+        specIssue('caf\u00e9.md', 3, 1, 'a%20b.md', 'missing-file'),
+      ]));
+      assertCli(result, 1, stdout);
+      const bytes = Buffer.from(result.stdout, 'utf8');
+      assert.equal(bytes[0], 0x7b);
+      assert.ok(bytes.includes(Buffer.from([0xc3, 0xa9])));
+    });
+  });
+
+  it('10 C --json -x $T exits 2 with Doc-U and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['--json', '-x', root], root);
+      assertCli(result, 2, specJson(specUsageDoc()));
+    });
+  });
+
+  it('11 C -x --json $T exits 2 with Doc-U and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['-x', '--json', root], root);
+      assertCli(result, 2, specJson(specUsageDoc()));
+    });
+  });
+
+  it('12 C --json /tmp/no-such $T exits 2 with usage Doc-U and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['--json', SPEC_MISSING, root], root);
+      assertCli(result, 2, specJson(specUsageDoc()));
+      assert.equal(JSON.parse(result.stdout).error.code, 'usage');
+    });
+  });
+
+  it('13 --json /tmp/no-such exits 2 with io-error and empty stderr', async () => {
+    await withRoot(async (root) => {
+      const message = await missingFolderMessage();
+      const result = await runCli(['--json', SPEC_MISSING], root);
+      assert.equal(result.code, 2);
+      assert.equal(result.stderr, '');
+      const parsed = JSON.parse(result.stdout);
+      assert.deepEqual(Object.keys(parsed), ['version', 'error']);
+      assert.deepEqual(Object.keys(parsed.error), ['code', 'message']);
+      assert.equal(parsed.version, 1);
+      assert.equal(parsed.error.code, 'io-error');
+      assert.equal(parsed.error.message, message);
+      assert.equal(result.stdout, specJson(parsed));
+    });
+  });
+
+  it('14 C --json=1 $T exits 2 with empty stdout and the usage line', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'C');
+      const result = await runCli(['--json=1', root], root);
+      assertCli(result, 2, '', `${SPEC_USAGE}\n`);
+    });
+  });
+
+  it('15 B $T text mode exits 1 with the summary and issue lines', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'B');
+      const result = await runCli([root], root);
+      assertCli(
+        result,
+        1,
+        '2 broken links in 3 files\n',
+        'a.md:3:1 missing-file "nope.md"\ndocs/start.md:8:12 missing-anchor "guide.md#setup"\n',
+      );
+    });
+  });
+
+  it('16 /tmp/no-such text mode exits 2 with empty stdout and error.message', async () => {
+    await withRoot(async (root) => {
+      const message = await missingFolderMessage();
+      const result = await runCli([SPEC_MISSING], root);
+      assertCli(result, 2, '', `${message}\n`);
+    });
+  });
+
+  it('17 D --json ./-name exits 1 with the dash-folder root and empty stderr', async () => {
+    await withRoot(async (root) => {
+      await writeSpecFixture(root, 'D');
+      const result = await runCli(['--json', './-name'], root);
+      const resolved = path.resolve(root, './-name');
+      assertCli(result, 1, specJson(specReport(resolved, 1, [
+        specIssue('a.md', 1, 1, 'gone.md', 'missing-file'),
+      ])));
+    });
+  });
+
+  it('18 parseArgs values, jsonReport Doc-B and Doc-C, jsonError io-error', async () => {
+    const api = await import('../src/mdlinks.mjs');
+    assert.deepEqual(api.parseArgs(['-x', '--json']), {
+      json: true,
+      folder: '.',
+      usage: true,
+    });
+    assert.deepEqual(api.parseArgs(['--json=1']), {
+      json: false,
+      folder: '.',
+      usage: true,
+    });
+    assert.deepEqual(api.parseArgs(['--json', 'docs']), {
+      json: true,
+      folder: 'docs',
+      usage: false,
+    });
+
+    const withExtra = [
+      {
+        file: 'a.md',
+        line: 3,
+        column: 1,
+        destination: 'nope.md',
+        reason: 'missing-file',
+        extra: true,
+      },
+      specIssue('docs/start.md', 8, 12, 'guide.md#setup', 'missing-anchor'),
+    ];
+    assert.equal(
+      api.jsonReport({ root: '/tmp/t', files: 3, issues: withExtra }),
+      specJson(specReport('/tmp/t', 3, docBIssues())),
+    );
+    assert.equal(
+      api.jsonReport({ root: '/tmp/t', files: 2, issues: [] }),
+      specJson(specReport('/tmp/t', 2, [])),
+    );
+    assert.equal(
+      api.jsonError('io-error', 'disk'),
+      specJson({
+        version: 1,
+        error: { code: 'io-error', message: 'disk' },
+      }),
+    );
+  });
+});
