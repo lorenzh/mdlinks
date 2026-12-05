@@ -59,16 +59,16 @@ function referenceKey(label) {
 
 function readDestination(line, start, inline) {
   const opening = start;
-  while (/[ \t]/.test(line[start] ?? '')) start++;
+  while (/[ \t\n]/.test(line[start] ?? '')) start++;
   const title = String.raw`(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|\((?:\\.|[^()\\])*\))`;
   if (inline && start > opening) {
-    const emptyWithTitle = new RegExp(`^${title}[ \\t]*\\)`).exec(line.slice(start));
+    const emptyWithTitle = new RegExp(`^${title}[ \\t\\n]*\\)`).exec(line.slice(start));
     if (emptyWithTitle) return { destination: '', end: start + emptyWithTitle[0].length };
   }
   let end = start;
   let destination;
   if (line[start] === '<') {
-    const angle = /^<((?:\\[<>]|[^<>])*)>/.exec(line.slice(start));
+    const angle = /^<((?:\\[<>]|[^<>\n])*)>/.exec(line.slice(start));
     if (!angle) return;
     destination = angle[1];
     end += angle[0].length;
@@ -89,7 +89,8 @@ function readDestination(line, start, inline) {
     destination = line.slice(start, end);
   }
 
-  const tail = new RegExp(`^(?:[ \\t]+${title})?[ \\t]*${inline ? '\\)' : '$'}`);
+  const space = inline ? '[ \\t\\n]' : '[ \\t]';
+  const tail = new RegExp(`^(?:${space}+${title})?${space}*${inline ? '\\)' : '$'}`);
   const closing = tail.exec(line.slice(end));
   if (closing) {
     return { destination: destination.replace(escapedPunctuation, '$1'), end: end + closing[0].length };
@@ -137,7 +138,7 @@ function headingText(text, references) {
   let cursor = 0;
   scanLinks(text, maskCode(text), references, (_, start, end, label) => {
     if (start < cursor) return;
-    output += text.slice(cursor, start) + label;
+    output += text.slice(cursor, start) + label.replace(/\n[ \t]*/g, ' ');
     cursor = end;
   });
   output += text.slice(cursor);
@@ -149,31 +150,107 @@ function headingText(text, references) {
       markers.add(match.index + match[0].length - 1 - offset);
     }
   }
-  return output.split('').filter((_, index) => !markers.has(index)).join('').trim();
+  return output.split('').filter((_, index) => !markers.has(index)).join('')
+    .replace(/\n[ \t]*/g, ' ').trim();
+}
+
+function quoteContent(raw) {
+  let depth = 0;
+  let offset = 0;
+  let marker;
+  while ((marker = /^ {0,3}>[ \t]?/.exec(raw.slice(offset)))) {
+    offset += marker[0].length;
+    depth++;
+  }
+  return { raw: raw.slice(offset), depth, offset };
+}
+
+function indentation(raw, limit = Infinity) {
+  let width = 0;
+  let length = 0;
+  while (width < limit && /[ \t]/.test(raw[length] ?? '')) {
+    width += raw[length] === '\t' ? 4 - width % 4 : 1;
+    length++;
+  }
+  return { width, length };
 }
 
 export function parseMarkdown(text) {
   const references = new Map();
-  const lines = [];
+  const source = text.split(/\r\n?|\n/).map(quoteContent);
+  const blocks = [];
   const headings = [];
+  const listIndents = [];
   let fence;
+  let quoteDepth = 0;
   let paragraph = [];
-  for (const [index, raw] of text.split(/\r\n?|\n/).entries()) {
+
+  function flush() {
+    if (paragraph.length) blocks.push(paragraph);
+    paragraph = [];
+  }
+
+  for (let index = 0; index < source.length; index++) {
+    let { raw, depth, offset } = source[index];
+    if (fence && depth > quoteDepth) {
+      // Additional quote markers inside a fence are code, not new containers.
+      continue;
+    }
+    if (depth !== quoteDepth) {
+      flush();
+      listIndents.length = 0;
+      fence = undefined;
+      quoteDepth = depth;
+    }
+    if (!raw.trim()) {
+      flush();
+      continue;
+    }
+
+    const indent = indentation(raw);
+    while (listIndents.length && indent.width < listIndents.at(-1)) {
+      if (fence) fence = undefined;
+      listIndents.pop();
+      flush();
+    }
+    let contentIndent = listIndents.at(-1) ?? 0;
+    const indentedCode = indent.width >= contentIndent + 4;
+    const prefix = indentation(raw, contentIndent).length;
+    raw = raw.slice(prefix);
+    offset += prefix;
+
+    const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(raw);
+    const setext = paragraph.length > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(raw);
+    if (!fence && !indentedCode && !thematicBreak && !setext) {
+      const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(raw);
+      if (item) {
+        flush();
+        const markerEnd = item[0].trimEnd().length;
+        const padding = item[0].length - markerEnd;
+        const itemPrefix = markerEnd + (padding > 4 ? 1 : padding);
+        contentIndent += Math.max(markerEnd + 1, itemPrefix);
+        listIndents.push(contentIndent);
+        raw = raw.slice(itemPrefix);
+        offset += itemPrefix;
+        if (indentation(raw).width >= 4) continue;
+      }
+    }
+
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
     if (fence) {
-      if (marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
+      if (!indentedCode && marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
           /^[ \t]*$/.test(marker[2])) {
         fence = undefined;
       }
       continue;
     }
-    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = marker[1];
-      paragraph = [];
+    if (indentedCode) {
+      flush();
       continue;
     }
-    if (/^(?: {4}| {0,3}\t)/.test(raw) || !raw.trim()) {
-      paragraph = [];
+    if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
+      fence = marker[1];
+      flush();
       continue;
     }
 
@@ -184,37 +261,53 @@ export function parseMarkdown(text) {
       const end = readLabel(masked, start);
       if (end !== undefined && masked[end + 1] === ':') {
         const key = referenceKey(raw.slice(start + 1, end));
-        const link = key && readDestination(raw, end + 2, false);
+        let link = key && readDestination(raw, end + 2, false);
+        const next = source[index + 1];
+        if (key && !link && !raw.slice(end + 2).trim() && next?.depth === depth) {
+          const nextIndent = indentation(next.raw).width;
+          if (nextIndent >= contentIndent && nextIndent < contentIndent + 4) {
+            link = readDestination(next.raw, 0, false);
+            if (link) index++;
+          }
+        }
         if (link) {
           if (!references.has(key)) references.set(key, link.destination);
-          paragraph = [];
+          flush();
           continue;
         }
       }
     }
 
     const atx = /^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/.exec(raw);
+    const entry = { raw, line: index + 1, offset };
     if (atx) {
       headings.push(atx[1].replace(/(?:^|[ \t]+)#+[ \t]*$/, ''));
-      paragraph = [];
-    } else if (paragraph.length && /^ {0,3}(?:=+|-+)[ \t]*$/.test(raw)) {
-      headings.push(paragraph.join(' '));
-      paragraph = [];
-    } else if (/^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(raw) ||
-               /^ {0,3}(?:>|[-+*][ \t]+|\d{1,9}[.)][ \t]+)/.test(raw)) {
-      paragraph = [];
+      flush();
+      blocks.push([entry]);
+    } else if (setext) {
+      headings.push(paragraph.map(line => line.raw.trim()).join('\n'));
+      flush();
+    } else if (thematicBreak) {
+      flush();
     } else {
-      paragraph.push(raw.trim());
+      paragraph.push(entry);
     }
-    lines.push({ raw, masked, line: index + 1 });
   }
+  flush();
 
   const links = [];
-  for (const { raw, masked, line } of lines) {
-    scanLinks(raw, masked, references, (destination, start) => {
-      if (!externalDestination.test(destination)) {
-        links.push({ destination, line, column: start + 1 });
+  for (const block of blocks) {
+    const buffer = block.map(line => line.raw).join('\n');
+    let index = 0;
+    let lineStart = 0;
+    scanLinks(buffer, maskCode(buffer), references, (destination, start) => {
+      if (externalDestination.test(destination)) return;
+      while (start >= lineStart + block[index].raw.length + 1) {
+        lineStart += block[index].raw.length + 1;
+        index++;
       }
+      const { line, offset } = block[index];
+      links.push({ destination, line, column: offset + start - lineStart + 1 });
     });
   }
   const seen = new Map();
@@ -223,7 +316,7 @@ export function parseMarkdown(text) {
 }
 
 function isMissing(error) {
-  return error.code === 'ENOENT' || error.code === 'ENOTDIR';
+  return error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES';
 }
 
 export async function checkFolder(root) {
@@ -265,10 +358,16 @@ export async function checkFolder(root) {
       if (!isMissing(error)) throw error;
     }
 
-    const volume = path.parse(target).root;
-    let file = volume;
+    const relative = path.relative(root, target);
+    const crossVolume = path.isAbsolute(relative);
+    let file = crossVolume ? path.parse(target).root : root;
+    const segments = (crossVolume ? target.slice(file.length) : relative).split(path.sep).filter(Boolean);
     try {
-      for (const segment of target.slice(volume.length).split(path.sep).filter(Boolean)) {
+      for (const segment of segments) {
+        if (segment === '..') {
+          file = path.dirname(file);
+          continue;
+        }
         const entries = await readDirectory(file);
         const exact = entries.find(entry => entry.name === segment);
         const match = exact ?? entries.find(entry => entry.name.toLowerCase() === segment.toLowerCase());
