@@ -631,3 +631,77 @@ describe('main', () => {
     });
   });
 });
+
+describe('review findings', () => {
+  it('reports a broken link nested four spaces under a list item', async () => {
+    await withRoot(async (root) => {
+      const text = '- Top\n    - [nested](gone.md)\n';
+      await writeRel(root, 'a.md', text);
+      await expectIssues(root, [
+        issueAt('a.md', text, '[nested]', 'gone.md', 'missing-file'),
+      ], 1);
+    });
+  });
+
+  it('reports broken links when an ancestor directory is not listable', async () => {
+    await withRoot(async (root) => {
+      const outer = path.join(root, 'outer');
+      const docs = path.join(outer, 'docs');
+      const text = '# T\n\n[x](gone.md)\n';
+      await writeRel(root, 'outer/docs/a.md', text);
+      await fs.chmod(outer, 0o311);
+      try {
+        await expectIssues(docs, [
+          issueAt('a.md', text, '[x]', 'gone.md', 'missing-file'),
+        ], 1);
+      } finally {
+        await fs.chmod(outer, 0o755);
+      }
+    });
+  });
+
+  it('reports links and reference definitions wrapped onto the next line', async () => {
+    await withRoot(async (root) => {
+      const text = [
+        'See the [installation',
+        'guide](gone.md) for details.',
+        '',
+        'Use [docs] too.',
+        '',
+        '[docs]:',
+        '  gone2.md',
+      ].join('\n');
+      await writeRel(root, 'a.md', text);
+      await expectIssues(root, [
+        issueAt('a.md', text, '[installation', 'gone.md', 'missing-file'),
+        issueAt('a.md', text, '[docs] too', 'gone2.md', 'missing-file'),
+      ], 1);
+    });
+  });
+
+  it('skips fenced code inside a blockquote', async () => {
+    await withRoot(async (root) => {
+      const text = [
+        '> Example:',
+        '>',
+        '> ```',
+        '> [x](does-not-exist.md)',
+        '> ```',
+      ].join('\n');
+      await writeRel(root, 'a.md', text);
+      await expectIssues(root, [], 1);
+    });
+  });
+
+  it('anchors an ATX heading inside a blockquote', async () => {
+    await withRoot(async (root) => {
+      const text = [
+        '> # Quoted Heading',
+        '',
+        'Jump to [it](#quoted-heading).',
+      ].join('\n');
+      await writeRel(root, 'a.md', text);
+      await expectIssues(root, [], 1);
+    });
+  });
+});
