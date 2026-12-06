@@ -31,7 +31,7 @@ Measured on a 4-core Intel Xeon at 2.1 GHz, Linux, Node 22.23.5, rustc 1.97.0 (`
 ## Same behaviour
 
 - `cargo test` runs a port of all 51 JavaScript tests plus 4 new ones: 55 pass.
-- `bench/compare.mjs` generates random documents from the fragments the parser treats specially and compares links, lines, columns and anchors of both parsers: 0 differences in 250,000 documents (about 537,000 links and 264,000 anchors).
+- `bench/compare.mjs` generates random documents from the fragments the parser treats specially and compares links, lines, columns and anchors of both parsers: 0 differences in 250,000 documents (about 539,000 links and 265,000 anchors).
 - `bench/bench.mjs` refuses to measure a folder unless both versions print identical stdout and stderr and exit with the same code, in text mode and with `--json`.
 
 Known differences:
