@@ -13,4 +13,8 @@ This is a test project: it was built by several coding agents that one main agen
 - `SPEC-json.md`: the reviewed spec for `--json`.
 - Branches `fix8-codex` and `fix8-grok`: two competing fixes for the same parser bug.
 
-Known gap on `master`: an unclosed code fence in a list item hides the rest of the file (the test "finding 8" fails).
+Known gaps on `master` (found by a check of 50 documents against a reference Markdown parser, 45 match):
+- A blockquote that ends a fenced block inside a list item: links in the quote are missed.
+- A fenced block opened on a line with two container markers (compact nested list or list in a quote): links inside the code are reported.
+
+The branches `fix8-codex` and `fix8-grok` are kept for comparison; neither was merged. `revert-finding6` is what `master` took.

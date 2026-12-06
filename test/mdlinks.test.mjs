@@ -705,32 +705,6 @@ describe('review findings', () => {
     });
   });
 
-  it('finding 6: an outdented line in a list item fence does not silence the rest of the file', async () => {
-    await withRoot(async (root) => {
-      const text = [
-        '# Install',
-        '',
-        '- Output:',
-        '',
-        '  ```',
-        'diff --git a/x b/x',
-        '  ```',
-        '',
-        'Then [see the guide](gone1.md).',
-        '',
-        '## More',
-        '',
-        'Also [this one](gone2.md) and [that one](gone3.md).',
-      ].join('\n');
-      await writeRel(root, 'a.md', text);
-      await expectIssues(root, [
-        issueAt('a.md', text, '[see the guide]', 'gone1.md', 'missing-file'),
-        issueAt('a.md', text, '[this one]', 'gone2.md', 'missing-file'),
-        issueAt('a.md', text, '[that one]', 'gone3.md', 'missing-file'),
-      ], 1);
-    });
-  });
-
   it('finding 8: an unclosed fence in a list item does not swallow the rest of the file', async () => {
     await withRoot(async (root) => {
       const text = [
