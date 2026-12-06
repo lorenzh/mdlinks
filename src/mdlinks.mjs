@@ -175,13 +175,39 @@ function indentation(raw, limit = Infinity) {
   return { width, length };
 }
 
+// A closing fence is recognized only in the owning frame's content column,
+// in the same band as a fence that is not indented code (0–3 extra spaces).
+function closingFenceLine(raw, ownerIndent, marker) {
+  const width = indentation(raw).width;
+  if (width < ownerIndent || width >= ownerIndent + 4) return false;
+  const content = raw.slice(indentation(raw, ownerIndent).length);
+  const found = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(content);
+  return !!(found && found[1][0] === marker[0] && found[1].length >= marker.length &&
+    /^[ \t]*$/.test(found[2]));
+}
+
+function findFenceClose(source, from, ownerIndent, ownerDepth, marker) {
+  for (let index = from; index < source.length; index++) {
+    const line = source[index];
+    if (line.depth > ownerDepth) continue;
+    if (line.depth !== ownerDepth) return -1;
+    if (!line.raw.trim()) continue;
+    if (closingFenceLine(line.raw, ownerIndent, marker)) return index;
+  }
+  return -1;
+}
+
 export function parseMarkdown(text) {
   const references = new Map();
   const source = text.split(/\r\n?|\n/).map(quoteContent);
   const blocks = [];
   const headings = [];
-  const listIndents = [];
-  let fence;
+  // The root frame is the document. Each list item pushes the column where
+  // its content starts and owns the fence opened there. The fence cannot
+  // outlive that frame: an under-indented line stays inside only when a
+  // closing fence still lies in the frame's content column (close >= index).
+  // Otherwise the frame, and its fence, end on that line.
+  const frames = [{ indent: 0, fence: undefined, close: -1 }];
   let quoteDepth = 0;
   let paragraph = [];
 
@@ -192,14 +218,16 @@ export function parseMarkdown(text) {
 
   for (let index = 0; index < source.length; index++) {
     let { raw, depth, offset } = source[index];
-    if (fence && depth > quoteDepth) {
+    const open = () => frames.at(-1);
+    if (open().fence && depth > quoteDepth) {
       // Additional quote markers inside a fence are code, not new containers.
       continue;
     }
     if (depth !== quoteDepth) {
       flush();
-      listIndents.length = 0;
-      fence = undefined;
+      frames.splice(1);
+      frames[0].fence = undefined;
+      frames[0].close = -1;
       quoteDepth = depth;
     }
     if (!raw.trim()) {
@@ -208,12 +236,19 @@ export function parseMarkdown(text) {
     }
 
     const indent = indentation(raw);
-    // Keep the list indentation until the closing fence has been parsed.
-    while (!fence && listIndents.length && indent.width < listIndents.at(-1)) {
-      listIndents.pop();
+    let closedHere = false;
+    while (frames.length > 1 && indent.width < open().indent &&
+           !(open().fence && open().close >= index)) {
+      const ending = open();
+      frames.pop();
       flush();
+      // A fence marker that ends the item is the closer, even when it sits
+      // left of the content column. Leaving it to be parsed would open a
+      // new fence and swallow the rest of the file.
+      if (ending.fence && closingFenceLine(raw, 0, ending.fence)) closedHere = true;
     }
-    let contentIndent = listIndents.at(-1) ?? 0;
+    if (closedHere) continue;
+    let contentIndent = open().indent;
     const indentedCode = indent.width >= contentIndent + 4;
     const prefix = indentation(raw, contentIndent).length;
     raw = raw.slice(prefix);
@@ -221,7 +256,7 @@ export function parseMarkdown(text) {
 
     const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(raw);
     const setext = paragraph.length > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(raw);
-    if (!fence && !indentedCode && !thematicBreak && !setext) {
+    if (!open().fence && !indentedCode && !thematicBreak && !setext) {
       const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(raw);
       if (item) {
         flush();
@@ -229,7 +264,7 @@ export function parseMarkdown(text) {
         const padding = item[0].length - markerEnd;
         const itemPrefix = markerEnd + (padding > 4 ? 1 : padding);
         contentIndent += Math.max(markerEnd + 1, itemPrefix);
-        listIndents.push(contentIndent);
+        frames.push({ indent: contentIndent, fence: undefined, close: -1 });
         raw = raw.slice(itemPrefix);
         offset += itemPrefix;
         if (indentation(raw).width >= 4) continue;
@@ -237,10 +272,10 @@ export function parseMarkdown(text) {
     }
 
     const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (fence) {
-      if (!indentedCode && marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
-          /^[ \t]*$/.test(marker[2])) {
-        fence = undefined;
+    if (open().fence) {
+      if (index === open().close) {
+        open().fence = undefined;
+        open().close = -1;
       }
       continue;
     }
@@ -249,7 +284,8 @@ export function parseMarkdown(text) {
       continue;
     }
     if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = marker[1];
+      open().fence = marker[1];
+      open().close = findFenceClose(source, index + 1, contentIndent, depth, marker[1]);
       flush();
       continue;
     }
