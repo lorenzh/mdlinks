@@ -154,11 +154,11 @@ function headingText(text, references) {
     .replace(/\n[ \t]*/g, ' ').trim();
 }
 
-function quoteContent(raw) {
+function quoteContent(raw, limit = Infinity) {
   let depth = 0;
   let offset = 0;
   let marker;
-  while ((marker = /^ {0,3}>[ \t]?/.exec(raw.slice(offset)))) {
+  while (depth < limit && (marker = /^ {0,3}>[ \t]?/.exec(raw.slice(offset)))) {
     offset += marker[0].length;
     depth++;
   }
@@ -175,13 +175,48 @@ function indentation(raw, limit = Infinity) {
   return { width, length };
 }
 
+const fencePattern = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const listItemPattern = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/;
+const atxHeadingPattern = /^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/;
+const thematicBreakPattern = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/;
+
+function fenceEnd(source, index, quoteDepth, contentIndent, opening) {
+  let firstDedent;
+  for (; index < source.length; index++) {
+    const { raw, depth } = quoteContent(source[index], quoteDepth);
+    if (depth < quoteDepth) break;
+    if (!raw.trim()) {
+      if (firstDedent !== undefined) break;
+      continue;
+    }
+
+    const indent = indentation(raw);
+    if (indent.width < contentIndent) {
+      firstDedent ??= index;
+      const content = raw.slice(indent.length);
+      if (content.startsWith('>') || listItemPattern.test(content) || atxHeadingPattern.test(content) ||
+          thematicBreakPattern.test(content) || fencePattern.test(content)) break;
+      continue;
+    }
+
+    const marker = indent.width < contentIndent + 4
+      ? fencePattern.exec(raw.slice(indentation(raw, contentIndent).length))
+      : null;
+    if (marker && marker[1][0] === opening[0] && marker[1].length >= opening.length &&
+        /^[ \t]*$/.test(marker[2])) return index + 1;
+
+    // Recover outdented code only when the run leads straight to the item's closing fence.
+    if (firstDedent !== undefined) break;
+  }
+  return firstDedent ?? index;
+}
+
 export function parseMarkdown(text) {
   const references = new Map();
-  const source = text.split(/\r\n?|\n/).map(quoteContent);
+  const source = text.split(/\r\n?|\n/);
   const blocks = [];
   const headings = [];
   const listIndents = [];
-  let fence;
   let quoteDepth = 0;
   let paragraph = [];
 
@@ -191,15 +226,10 @@ export function parseMarkdown(text) {
   }
 
   for (let index = 0; index < source.length; index++) {
-    let { raw, depth, offset } = source[index];
-    if (fence && depth > quoteDepth) {
-      // Additional quote markers inside a fence are code, not new containers.
-      continue;
-    }
+    let { raw, depth, offset } = quoteContent(source[index]);
     if (depth !== quoteDepth) {
       flush();
       listIndents.length = 0;
-      fence = undefined;
       quoteDepth = depth;
     }
     if (!raw.trim()) {
@@ -208,21 +238,23 @@ export function parseMarkdown(text) {
     }
 
     const indent = indentation(raw);
-    // Keep the list indentation until the closing fence has been parsed.
-    while (!fence && listIndents.length && indent.width < listIndents.at(-1)) {
+    while (listIndents.length && indent.width < listIndents.at(-1)) {
       listIndents.pop();
       flush();
     }
     let contentIndent = listIndents.at(-1) ?? 0;
-    const indentedCode = indent.width >= contentIndent + 4;
+    if (indent.width >= contentIndent + 4) {
+      flush();
+      continue;
+    }
     const prefix = indentation(raw, contentIndent).length;
     raw = raw.slice(prefix);
     offset += prefix;
 
-    const thematicBreak = /^ {0,3}(?:(?:\*[ \t]*){3,}|(?:-[ \t]*){3,}|(?:_[ \t]*){3,})$/.test(raw);
+    const thematicBreak = thematicBreakPattern.test(raw);
     const setext = paragraph.length > 0 && /^ {0,3}(?:=+|-+)[ \t]*$/.test(raw);
-    if (!fence && !indentedCode && !thematicBreak && !setext) {
-      const item = /^ {0,3}(?:[-+*]|\d{1,9}[.)])(?:[ \t]+|$)/.exec(raw);
+    if (!thematicBreak && !setext) {
+      const item = listItemPattern.exec(raw);
       if (item) {
         flush();
         const markerEnd = item[0].trimEnd().length;
@@ -236,21 +268,10 @@ export function parseMarkdown(text) {
       }
     }
 
-    const marker = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(raw);
-    if (fence) {
-      if (!indentedCode && marker && marker[1][0] === fence[0] && marker[1].length >= fence.length &&
-          /^[ \t]*$/.test(marker[2])) {
-        fence = undefined;
-      }
-      continue;
-    }
-    if (indentedCode) {
-      flush();
-      continue;
-    }
+    const marker = fencePattern.exec(raw);
     if (marker && (marker[1][0] === '~' || !marker[2].includes('`'))) {
-      fence = marker[1];
       flush();
+      index = fenceEnd(source, index + 1, depth, contentIndent, marker[1]) - 1;
       continue;
     }
 
@@ -262,10 +283,10 @@ export function parseMarkdown(text) {
       if (end !== undefined && masked[end + 1] === ':') {
         const key = referenceKey(raw.slice(start + 1, end));
         let link = key && readDestination(raw, end + 2, false);
-        const next = source[index + 1];
-        if (key && !link && !raw.slice(end + 2).trim() && next?.depth === depth) {
+        if (key && !link && !raw.slice(end + 2).trim() && index + 1 < source.length) {
+          const next = quoteContent(source[index + 1]);
           const nextIndent = indentation(next.raw).width;
-          if (nextIndent >= contentIndent && nextIndent < contentIndent + 4) {
+          if (next.depth === depth && nextIndent >= contentIndent && nextIndent < contentIndent + 4) {
             link = readDestination(next.raw, 0, false);
             if (link) index++;
           }
@@ -278,7 +299,7 @@ export function parseMarkdown(text) {
       }
     }
 
-    const atx = /^ {0,3}#{1,6}(?:[ \t]+|$)(.*)$/.exec(raw);
+    const atx = atxHeadingPattern.exec(raw);
     const entry = { raw, line: index + 1, offset };
     if (atx) {
       headings.push(atx[1].replace(/(?:^|[ \t]+)#+[ \t]*$/, ''));
