@@ -1,4 +1,12 @@
 {
+  "name": "mdlinks",
+  "version": "0.1.0",
+  "description": "Find broken local links and heading anchors in Markdown files.",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lorenzh/mdlinks.git"
+  },
   "type": "module",
   "scripts": {
     "test": "node --test"
