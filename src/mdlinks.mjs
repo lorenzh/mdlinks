@@ -208,8 +208,8 @@ export function parseMarkdown(text) {
     }
 
     const indent = indentation(raw);
-    // Keep the list indentation until the closing fence has been parsed.
-    while (!fence && listIndents.length && indent.width < listIndents.at(-1)) {
+    while (listIndents.length && indent.width < listIndents.at(-1)) {
+      if (fence) fence = undefined;
       listIndents.pop();
       flush();
     }
